@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import datetime
+import re
 
 import pytest
 import responses
@@ -10,7 +11,7 @@ import responses
 from hamsclientfork import StationType, meteoSwissClient
 from hamsclientfork.client import ClientResult
 
-from .conftest import LOCATIONS
+from .conftest import LOCATIONS, fixture_bytes
 
 EXPECTED_STATIONS = {
     # location: (closest weather station, closest precipitation station)
@@ -112,3 +113,37 @@ def test_live(location: str) -> None:
     assert data["forecast"] is not None
     assert data["forecast"]["regionForecast"]
     assert data["condition_by_station"].get(weather)
+
+
+def test_forecast_requests_json(meteoswiss_api: responses.RequestsMock) -> None:
+    meteoSwissClient("accept", 4500).get_forecast()
+    calls = [c for c in meteoswiss_api.calls if "/v2/forecast" in str(c.request.url)]
+    assert len(calls) == 1
+    assert calls[0].request.headers["Accept"] == "application/json"
+
+
+def test_forecast_bypasses_cached_xml() -> None:
+    """The API sometimes serves a cached XML answer; the client must recover."""
+    url = (
+        "https://app-prod-ws.meteoswiss-app.ch/v2/forecast"
+        "?plz=450000&graph_startLowResolution=true&warning=true"
+    )
+    with responses.RequestsMock() as rsps:
+        rsps.add(
+            responses.GET,
+            url,
+            body=fixture_bytes("forecast_4500.xml"),
+            content_type="application/xhtml+xml",
+            match=[responses.matchers.query_string_matcher(url.split("?")[1])],
+        )
+        rsps.add(
+            responses.GET,
+            re.compile(re.escape(url) + r"&_=\d+$"),
+            body=fixture_bytes("forecast_4500.json"),
+            content_type="application/json",
+        )
+        client = meteoSwissClient("xml", 4500)
+        client.get_forecast()
+        assert len(rsps.calls) == 2
+    assert client._forecast["plz"] == 450000
+    assert client._forecast["regionForecast"]

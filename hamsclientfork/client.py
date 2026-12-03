@@ -2,6 +2,7 @@ import csv
 import datetime
 import json
 import logging
+import time
 from enum import Enum
 from typing import Any, TypedDict
 
@@ -9,6 +10,10 @@ import geopy
 import geopy.distance
 import requests  # type: ignore
 from bs4 import BeautifulSoup
+
+
+def _is_json_response(response: requests.Response) -> bool:
+    return "json" in response.headers.get("Content-Type", "")
 
 
 class StationType(str, Enum):
@@ -284,11 +289,26 @@ class meteoSwissClient:
         s = requests.Session()
         # Forcing headers to avoid 500 error when downloading file
         s.headers.update(_HEADERS)
+        # The forecast API answers with XML to clients that prefer XML, and
+        # the cache in front of it stores that answer under the bare URL.
+        # Ask explicitly for JSON so we never poison that cache ourselves.
+        s.headers["Accept"] = "application/json"
 
         jsonUrl = JSON_FORECAST_URL.format(self._postCode)
         _LOGGER.debug("Start update forecast data with URL %s", jsonUrl)
         jsonData = s.get(jsonUrl, timeout=10)
         jsonData.raise_for_status()
+        if not _is_json_response(jsonData):
+            # Another client poisoned the cache with XML for this URL.
+            # A unique query parameter bypasses the cached answer.
+            bypassUrl = "%s&_=%d" % (jsonUrl, time.time())
+            _LOGGER.debug(
+                "Forecast API returned %s instead of JSON, retrying with %s",
+                jsonData.headers.get("Content-Type"),
+                bypassUrl,
+            )
+            jsonData = s.get(bypassUrl, timeout=10)
+            jsonData.raise_for_status()
         jsonObj = jsonData.json()
 
         self._forecast = jsonObj
