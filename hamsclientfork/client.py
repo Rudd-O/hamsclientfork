@@ -3,6 +3,7 @@ import datetime
 import json
 import logging
 import time
+from collections.abc import Iterable
 from enum import Enum
 from typing import Any, TypedDict
 
@@ -227,13 +228,127 @@ def ClientResult_from_meteoswiss_data(data: dict[str, Any]) -> ClientResult:
     )
 
 
+class Station(TypedDict):
+    code: str
+    name: str
+    lat: str
+    lon: str
+    altitude: str
+    type: StationType
+
+
+def forecast_url(postcode: int | str) -> str:
+    """Return the forecast API URL for a Swiss postal code."""
+    return JSON_FORECAST_URL.format(postcode)
+
+
+def forecast_bypass_url(url: str) -> str:
+    """Return a variant of a forecast URL that bypasses the API cache."""
+    return "%s&_=%d" % (url, time.time())
+
+
+def nominatim_url(lat: float, lon: float) -> str:
+    return (
+        "https://nominatim.openstreetmap.org/reverse"
+        f"?format=jsonv2&lat={lat}&lon={lon}&zoom=18"
+    )
+
+
+def parse_csv(text: str) -> list[dict[str, str]]:
+    """Parse a semicolon separated MeteoSwiss CSV document."""
+    csv_reader = csv.DictReader(text.split("\n"), delimiter=";")
+    return [row for row in csv_reader if row]
+
+
+def merge_current_conditions(
+    data: list[dict[str, str]],
+    rain_data: list[dict[str, str]],
+    stations: Iterable[str],
+) -> tuple[list[dict[str, str]], dict[str, dict[str, str]]]:
+    """Combine weather and precipitation measurements of the given stations.
+
+    Returns the list of all rows of the stations, and the first row of
+    each station that reported data, keyed by station code.
+    """
+    conditions = {}
+    condition_list = []
+    for station in stations:
+        _LOGGER.debug("Get current condition for : %s" % station)
+        stationData = [d for d in data if d["Station/Location"] == station]
+        _LOGGER.debug("stationData: %s", stationData)
+        rainData = [d for d in rain_data if d["Station/Location"] == station]
+        _LOGGER.debug("rainData: %s", rainData)
+        if rainData and not stationData:
+            stationData = rainData
+        elif rainData and stationData:
+            # Add all values from each rain data to each station data.
+            for sd, rd in zip(stationData, rainData):
+                for k, v in rd.items():
+                    sd[k] = v
+        condition_list.extend(stationData)
+        if stationData:
+            conditions[station] = stationData[0]
+    return condition_list, conditions
+
+
+def parse_stations(data: list[dict[str, str]]) -> dict[str, Station]:
+    """Turn the rows of the station list into stations keyed by code."""
+    stationList: dict[str, Station] = {}
+    for line in data:
+        if line["Type de station"] == STATION_TYPE_PRECIPITATION:
+            station_type = StationType.PRECIPITATION
+        elif line["Type de station"] == STATION_TYPE_WEATHER:
+            station_type = StationType.WEATHER
+        else:
+            continue
+        stationList[line["Abr."]] = Station(
+            code=line["Abr."],
+            name=line["Station"],
+            lat=line["Latitude"],
+            lon=line["Longitude"],
+            altitude=line["Altitude station m s. mer"],
+            type=station_type,
+        )
+    return stationList
+
+
+def filter_stations(
+    stations: dict[str, Station], station_type: StationType | None = None
+) -> dict[str, Station]:
+    """Return the stations of a type, or all stations if no type is given."""
+    return {
+        code: station
+        for code, station in stations.items()
+        if station_type is None or station["type"] == station_type
+    }
+
+
+def closest_station(
+    stations: dict[str, Station], lat: float, lon: float
+) -> str | None:
+    """Return the code of the station closest to a position."""
+    hPoint = geopy.Point(lat, lon)
+    data = []
+    for station_name, station in stations.items():
+        sPoint = geopy.Point("%s/%s" % (station["lat"], station["lon"]))
+        distance = geopy.distance.distance(hPoint, sPoint)
+        data.append((distance.km, station_name))
+    data.sort(key=lambda tup: tup[0])
+    if not data:
+        _LOGGER.warning(
+            "Unable to get closest station for lat : %s lon : %s" % (lat, lon)
+        )
+        return None
+    return data[0][1]
+
+
 class meteoSwissClient:
     def __init__(self, displayName=None, postcode=None, *station: str):
         _LOGGER.debug("MS Client INIT")
         self._postCode = postcode
         self._stations = station
         self._name = displayName
-        self._allStations: dict[str, Any] | None = None
+        self._allStations: dict[str, Station] | None = None
         self._condition = None
         self._conditions: dict[str, Any] = {}
         self._precipitation = None
@@ -300,14 +415,14 @@ class meteoSwissClient:
         # Ask explicitly for JSON so we never poison that cache ourselves.
         s.headers["Accept"] = "application/json"
 
-        jsonUrl = JSON_FORECAST_URL.format(self._postCode)
+        jsonUrl = forecast_url(self._postCode)
         _LOGGER.debug("Start update forecast data with URL %s", jsonUrl)
         jsonData = s.get(jsonUrl, timeout=REQUEST_TIMEOUT)
         jsonData.raise_for_status()
         if not _is_json_response(jsonData):
             # Another client poisoned the cache with XML for this URL.
             # A unique query parameter bypasses the cached answer.
-            bypassUrl = "%s&_=%d" % (jsonUrl, time.time())
+            bypassUrl = forecast_bypass_url(jsonUrl)
             _LOGGER.debug(
                 "Forecast API returned %s instead of JSON, retrying with %s",
                 jsonData.headers.get("Content-Type"),
@@ -325,39 +440,14 @@ class meteoSwissClient:
         with requests.get(CURRENT_CONDITION_URL, timeout=REQUEST_TIMEOUT) as response:
             response.raise_for_status()
             response.encoding = "iso_8859_1"
-            lines = response.text.split("\n")
-            csv_reader = csv.DictReader(lines, delimiter=";")
-            data = [row for row in csv_reader if row]
+            data = parse_csv(response.text)
         with requests.get(CURRENT_PRECIPITATION_URL, timeout=REQUEST_TIMEOUT) as response:
             response.raise_for_status()
             response.encoding = "iso_8859_1"
-            lines = response.text.split("\n")
-            csv_reader = csv.DictReader(lines, delimiter=";")
-            rain_data = [row for row in csv_reader if row]
-        conditions = {}
-        condition_list = []
-        for station in self._stations:
-            _LOGGER.debug("Get current condition for : %s" % station)
-            stationData = [d for d in data if d["Station/Location"] == station]
-            _LOGGER.debug("stationData: %s", stationData)
-            rainData = [d for d in rain_data if d["Station/Location"] == station]
-            _LOGGER.debug("rainData: %s", rainData)
-            if rainData and not stationData:
-                stationData = rainData
-            elif rainData and stationData:
-                # Add all values from each rain data to each station data.
-                for sd, rd in zip(stationData, rainData):
-                    for k, v in rd.items():
-                        sd[k] = v
-            else:
-                # if
-                # (stationData and not rainData)
-                # or
-                # (not stationData and not rainData)
-                pass
-            condition_list.extend(stationData)
-            if stationData:
-                conditions[station] = stationData[0]
+            rain_data = parse_csv(response.text)
+        condition_list, conditions = merge_current_conditions(
+            data, rain_data, self._stations
+        )
         self._condition = condition_list
         self._conditions = conditions
 
@@ -365,78 +455,27 @@ class meteoSwissClient:
         self.get_forecast()
         self.get_current_condition()
 
-    def __get_all_stations(self) -> dict[str, Any]:
+    def __get_all_stations(self) -> dict[str, Station]:
         _LOGGER.debug("Getting all stations from : %s" % (STATION_URL))
         with requests.get(STATION_URL, timeout=REQUEST_TIMEOUT) as response:
             response.raise_for_status()
             response.encoding = "iso_8859_1"
-            lines = response.text.split("\n")
-            csv_reader = csv.DictReader(lines, delimiter=";")
-            data = [row for row in csv_reader if row]
-
-        stationList = {}
-        for line in data:
-            if (
-                line["Type de station"] != STATION_TYPE_PRECIPITATION
-                and line["Type de station"] != STATION_TYPE_WEATHER
-            ):
-                continue
-            stationData = {}
-            stationData["code"] = line["Abr."]
-            stationData["name"] = line["Station"]
-            stationData["lat"] = line["Latitude"]
-            stationData["lon"] = line["Longitude"]
-            stationData["altitude"] = line["Altitude station m s. mer"]
-            if line["Type de station"] == STATION_TYPE_PRECIPITATION:
-                stationData["type"] = StationType.PRECIPITATION
-            elif line["Type de station"] == STATION_TYPE_WEATHER:
-                stationData["type"] = StationType.WEATHER
-            else:
-                _LOGGER.debug("unknown station type %s" % line["Type de station"])
-            stationList[stationData["code"]] = stationData
-        return stationList
+            return parse_stations(parse_csv(response.text))
 
     def get_all_stations(
         self,
         station_type: StationType | None = None,
-    ) -> dict[str, Any]:
+    ) -> dict[str, Station]:
         if self._allStations is None:
             self._allStations = self.__get_all_stations()
-        s: dict[str, Any] = {}
-        for station_name, station in self._allStations.items():
-            if station_type is not None and station["type"] != station_type:
-                continue
-            s[station_name] = station
-        return s
+        return filter_stations(self._allStations, station_type)
 
     def get_closest_station(
         self, currentLat, currnetLon, station_type: StationType | None = None
     ):
-        hPoint = geopy.Point(currentLat, currnetLon)
-        data = []
-        for station_name, station in self.get_all_stations(station_type).items():
-            if station_type is not None and station["type"] != station_type:
-                # User has requested a specific station type
-                # and this station is not of that type.
-                continue
-            sPoint = geopy.Point(
-                "%s/%s"
-                % (
-                    station["lat"],
-                    station["lon"],
-                )
-            )
-            distance = geopy.distance.distance(hPoint, sPoint)
-            data += ((distance.km, station_name),)
-        data.sort(key=lambda tup: tup[0])
-        try:
-            return data[0][1]
-        except BaseException:
-            _LOGGER.warning(
-                "Unable to get closest station for lat : %s lon : %s"
-                % (currentLat, currnetLon)
-            )
-            return None
+        return closest_station(
+            self.get_all_stations(station_type), currentLat, currnetLon
+        )
 
     def get_station_name(self, stationId):
         if self._allStations is None:
@@ -455,10 +494,7 @@ class meteoSwissClient:
         # identify this library unless the caller identifies itself.
         s.headers.update({"User-Agent": user_agent or NOMINATIM_USER_AGENT})
 
-        uri = (
-            "https://nominatim.openstreetmap.org/reverse"
-            f"?format=jsonv2&lat={lat}&lon={lon}&zoom=18"
-        )
+        uri = nominatim_url(lat, lon)
         _LOGGER.debug("Requesting Nominatim OSM data at URL %s", uri)
         geoData_req = s.get(uri, timeout=REQUEST_TIMEOUT)
         try:
