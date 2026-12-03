@@ -6,10 +6,11 @@ import datetime
 import re
 
 import pytest
+import requests
 import responses
 
 from hamsclientfork import StationType, meteoSwissClient
-from hamsclientfork.client import ClientResult
+from hamsclientfork.client import STATION_URL, ClientResult
 
 from .conftest import LOCATIONS, fixture_bytes
 
@@ -167,3 +168,13 @@ def test_station_type_defaults_to_all(meteoswiss_api: responses.RequestsMock) ->
     assert len(everything) == len(client.get_all_stations(None))
     # Without a type the closest station of any kind is returned.
     assert client.get_closest_station(47.2088, 7.5323) == "WHF"
+
+
+def test_station_list_http_error_is_raised() -> None:
+    with responses.RequestsMock() as rsps:
+        rsps.add(responses.GET, STATION_URL, status=503, body="Service Unavailable")
+        client = meteoSwissClient("down", 4500)
+        with pytest.raises(requests.HTTPError):
+            client.get_all_stations(StationType.WEATHER)
+    # Nothing was cached, so a later call retries the download.
+    assert client._allStations is None

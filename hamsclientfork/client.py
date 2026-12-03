@@ -366,6 +366,7 @@ class meteoSwissClient:
     def __get_all_stations(self) -> dict[str, Any]:
         _LOGGER.debug("Getting all stations from : %s" % (STATION_URL))
         with requests.get(STATION_URL, timeout=REQUEST_TIMEOUT) as response:
+            response.raise_for_status()
             response.encoding = "iso_8859_1"
             lines = response.text.split("\n")
             csv_reader = csv.DictReader(lines, delimiter=";")
