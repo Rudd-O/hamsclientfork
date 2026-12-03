@@ -17,6 +17,13 @@ def _is_json_response(response: requests.Response) -> bool:
     return "json" in response.headers.get("Content-Type", "")
 
 
+class MeteoSwissFormatError(ValueError):
+    """The MeteoSwiss services answered with data in an unexpected format.
+
+    Usually means that MeteoSwiss changed a file or an API.
+    """
+
+
 class StationType(str, Enum):
     """Station type."""
 

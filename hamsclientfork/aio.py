@@ -9,7 +9,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
 from typing import Any, cast
 
 import aiohttp
@@ -22,6 +23,7 @@ from .client import (
     STATION_URL,
     ClientResult,
     ClientResult_from_meteoswiss_data,
+    MeteoSwissFormatError,
     Station,
     StationType,
     closest_station,
@@ -37,6 +39,19 @@ from .client import (
 _LOGGER = logging.getLogger(__name__)
 
 CSV_ENCODING = "iso-8859-1"
+
+
+@contextmanager
+def _expect_format(what: str) -> Iterator[None]:
+    """Turn the errors of unexpected data into MeteoSwissFormatError."""
+    try:
+        yield
+    except MeteoSwissFormatError:
+        raise
+    except (KeyError, IndexError, TypeError, ValueError, AttributeError) as exc:
+        raise MeteoSwissFormatError(
+            f"Unexpected format of the {what}: {exc!r}"
+        ) from exc
 
 
 class AsyncMeteoSwissClient:
@@ -91,7 +106,8 @@ class AsyncMeteoSwissClient:
         ) as response:
             response.raise_for_status()
             if "json" in response.headers.get("Content-Type", ""):
-                return cast(dict[str, Any], await response.json(content_type=None))
+                with _expect_format("forecast"):
+                    return cast(dict[str, Any], await response.json(content_type=None))
             content_type = response.headers.get("Content-Type")
         # The cache in front of the API holds an XML answer for this URL.
         bypass = forecast_bypass_url(url)
@@ -104,7 +120,8 @@ class AsyncMeteoSwissClient:
             bypass, headers=headers, timeout=self._timeout
         ) as response:
             response.raise_for_status()
-            return cast(dict[str, Any], await response.json(content_type=None))
+            with _expect_format("forecast"):
+                return cast(dict[str, Any], await response.json(content_type=None))
 
     async def get_current_conditions(
         self, stations: Iterable[str]
@@ -117,7 +134,10 @@ class AsyncMeteoSwissClient:
             self._get_text(CURRENT_CONDITION_URL, CSV_ENCODING),
             self._get_text(CURRENT_PRECIPITATION_URL, CSV_ENCODING),
         )
-        return merge_current_conditions(parse_csv(weather), parse_csv(rain), stations)
+        with _expect_format("measurements"):
+            return merge_current_conditions(
+                parse_csv(weather), parse_csv(rain), stations
+            )
 
     async def get_data(
         self, postcode: int | str, *stations: str, name: str = ""
@@ -127,14 +147,15 @@ class AsyncMeteoSwissClient:
             self.get_forecast(postcode),
             self.get_current_conditions(stations),
         )
-        return ClientResult_from_meteoswiss_data(
-            {
-                "name": name,
-                "forecast": forecast,
-                "condition": condition,
-                "condition_by_station": by_station,
-            }
-        )
+        with _expect_format("forecast or measurements"):
+            return ClientResult_from_meteoswiss_data(
+                {
+                    "name": name,
+                    "forecast": forecast,
+                    "condition": condition,
+                    "condition_by_station": by_station,
+                }
+            )
 
     async def get_all_stations(
         self, station_type: StationType | None = None
@@ -142,7 +163,8 @@ class AsyncMeteoSwissClient:
         """Return the automatic stations, optionally only those of one type."""
         if self._stations is None:
             text = await self._get_text(STATION_URL, CSV_ENCODING)
-            self._stations = parse_stations(parse_csv(text))
+            with _expect_format("station list"):
+                self._stations = parse_stations(parse_csv(text))
         return filter_stations(self._stations, station_type)
 
     async def get_closest_station(
@@ -165,4 +187,5 @@ class AsyncMeteoSwissClient:
             nominatim_url(lat, lon), headers=headers, timeout=self._timeout
         ) as response:
             response.raise_for_status()
-            return cast(dict[str, Any], await response.json(content_type=None))
+            with _expect_format("address"):
+                return cast(dict[str, Any], await response.json(content_type=None))

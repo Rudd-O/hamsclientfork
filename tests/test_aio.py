@@ -11,7 +11,12 @@ import aiohttp
 import pytest
 import responses
 
-from hamsclientfork import AsyncMeteoSwissClient, StationType, meteoSwissClient
+from hamsclientfork import (
+    AsyncMeteoSwissClient,
+    MeteoSwissFormatError,
+    StationType,
+    meteoSwissClient,
+)
 from hamsclientfork.client import (
     CURRENT_CONDITION_URL,
     CURRENT_PRECIPITATION_URL,
@@ -229,3 +234,58 @@ async def test_live(location: str) -> None:
     assert data["forecast"] is not None
     assert data["forecast"]["regionForecast"]
     assert data["condition_by_station"].get(weather)
+
+
+def _replace(session: FakeSession, url: str, body: bytes, content_type: str) -> None:
+    session.routes.insert(
+        0,
+        (
+            re.compile(re.escape(url) + "$"),
+            FakeResponse(url, body, content_type),
+        ),
+    )
+
+
+async def test_changed_measurement_format(session: FakeSession) -> None:
+    """A renamed column is reported as a format change, not as a KeyError."""
+    _replace(
+        session,
+        CURRENT_CONDITION_URL,
+        b"Station;Datum;tre200s0\nGRE;202612030920;1.0\n",
+        "text/csv",
+    )
+    with pytest.raises(MeteoSwissFormatError, match="measurements"):
+        await client_for(session).get_data(4500, "GRE")
+
+
+async def test_changed_station_list_format(session: FakeSession) -> None:
+    _replace(session, STATION_URL, b"Name;Code\nGrenchen;GRE\n", "text/csv")
+    with pytest.raises(MeteoSwissFormatError, match="station list"):
+        await client_for(session).get_all_stations()
+
+
+async def test_changed_forecast_format(session: FakeSession) -> None:
+    session.routes.insert(
+        0,
+        (
+            FORECAST_RE,
+            FakeResponse(
+                "", b'{"plz": 450000, "currentWeather": {}}', "application/json"
+            ),
+        ),
+    )
+    with pytest.raises(MeteoSwissFormatError, match="forecast"):
+        await client_for(session).get_data(4500, "GRE")
+
+
+async def test_forecast_not_json(session: FakeSession) -> None:
+    session.routes.insert(
+        0, (FORECAST_RE, FakeResponse("", b"<html>", "application/json"))
+    )
+    with pytest.raises(MeteoSwissFormatError, match="forecast"):
+        await client_for(session).get_forecast(4500)
+
+
+async def test_format_error_is_a_value_error() -> None:
+    """Callers catching ValueError, as before, still catch it."""
+    assert issubclass(MeteoSwissFormatError, ValueError)
