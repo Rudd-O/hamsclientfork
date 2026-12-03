@@ -147,3 +147,14 @@ def test_forecast_bypasses_cached_xml() -> None:
         assert len(rsps.calls) == 2
     assert client._forecast["plz"] == 450000
     assert client._forecast["regionForecast"]
+
+
+def test_every_request_has_a_timeout(meteoswiss_api: responses.RequestsMock) -> None:
+    client = meteoSwissClient("timeouts", 4500, "GRE", "WHF")
+    client.get_typed_data()
+    client.get_closest_station(47.2088, 7.5323, StationType.WEATHER)
+    client.getGeoData(47.2088, 7.5323, "test agent")
+    urls = {str(c.request.url).split("?")[0] for c in meteoswiss_api.calls}
+    assert len(urls) == 5  # forecast, 2 x measurements, stations, nominatim
+    for call in meteoswiss_api.calls:
+        assert call.request.req_kwargs["timeout"], call.request.url

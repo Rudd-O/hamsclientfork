@@ -33,6 +33,10 @@ _HEADERS = {
     ", like Gecko) Chrome/1337 Safari/537.36",
 }
 
+# Seconds to wait for a remote service before giving up.  Without a timeout
+# a stalled connection blocks the calling thread forever.
+REQUEST_TIMEOUT = 10
+
 MS_BASE_URL = "https://www.meteosuisse.admin.ch"
 JSON_FORECAST_URL = "https://app-prod-ws.meteoswiss-app.ch/v2/forecast?plz={}00&graph_startLowResolution=true&warning=true"
 MS_SEARCH_URL = "https://www.meteosuisse.admin.ch/home/actualite/infos.html?ort={}&pageIndex=0&tab=search_tab"
@@ -259,7 +263,7 @@ class meteoSwissClient:
         s.headers.update(_HEADERS)
         searchUrl = MS_SEARCH_URL.format(self._postCode)
         _LOGGER.debug("Main URL : %s" % searchUrl)
-        tmpSearch = s.get(searchUrl, timeout=10)
+        tmpSearch = s.get(searchUrl, timeout=REQUEST_TIMEOUT)
 
         soup = BeautifulSoup(tmpSearch.text, features="html.parser")
         widgetHtml = soup.find_all("section", {"id": "weather-widget"})
@@ -276,7 +280,7 @@ class meteoSwissClient:
                 "dnt": "1",
             }
         )
-        jsonData = s.get(forecastUrl, timeout=10)
+        jsonData = s.get(forecastUrl, timeout=REQUEST_TIMEOUT)
         jsonData.encoding = "utf8"
         jsonDataTxt = jsonData.text
 
@@ -296,7 +300,7 @@ class meteoSwissClient:
 
         jsonUrl = JSON_FORECAST_URL.format(self._postCode)
         _LOGGER.debug("Start update forecast data with URL %s", jsonUrl)
-        jsonData = s.get(jsonUrl, timeout=10)
+        jsonData = s.get(jsonUrl, timeout=REQUEST_TIMEOUT)
         jsonData.raise_for_status()
         if not _is_json_response(jsonData):
             # Another client poisoned the cache with XML for this URL.
@@ -307,7 +311,7 @@ class meteoSwissClient:
                 jsonData.headers.get("Content-Type"),
                 bypassUrl,
             )
-            jsonData = s.get(bypassUrl, timeout=10)
+            jsonData = s.get(bypassUrl, timeout=REQUEST_TIMEOUT)
             jsonData.raise_for_status()
         jsonObj = jsonData.json()
 
@@ -316,13 +320,13 @@ class meteoSwissClient:
 
     def get_current_condition(self):
         _LOGGER.debug("Update current condition")
-        with requests.get(CURRENT_CONDITION_URL) as response:
+        with requests.get(CURRENT_CONDITION_URL, timeout=REQUEST_TIMEOUT) as response:
             response.raise_for_status()
             response.encoding = "iso_8859_1"
             lines = response.text.split("\n")
             csv_reader = csv.DictReader(lines, delimiter=";")
             data = [row for row in csv_reader if row]
-        with requests.get(CURRENT_PRECIPITATION_URL) as response:
+        with requests.get(CURRENT_PRECIPITATION_URL, timeout=REQUEST_TIMEOUT) as response:
             response.raise_for_status()
             response.encoding = "iso_8859_1"
             lines = response.text.split("\n")
@@ -361,7 +365,7 @@ class meteoSwissClient:
 
     def __get_all_stations(self) -> dict[str, Any]:
         _LOGGER.debug("Getting all stations from : %s" % (STATION_URL))
-        with requests.get(STATION_URL) as response:
+        with requests.get(STATION_URL, timeout=REQUEST_TIMEOUT) as response:
             response.encoding = "iso_8859_1"
             lines = response.text.split("\n")
             csv_reader = csv.DictReader(lines, delimiter=";")
@@ -452,7 +456,7 @@ class meteoSwissClient:
             f"?format=jsonv2&lat={lat}&lon={lon}&zoom=18"
         )
         _LOGGER.debug("Requesting Nominatim OSM data at URL %s", uri)
-        geoData_req = s.get(uri)
+        geoData_req = s.get(uri, timeout=REQUEST_TIMEOUT)
         try:
             geoData_req.raise_for_status()
             geoData = geoData_req.json()
