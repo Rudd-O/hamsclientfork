@@ -178,3 +178,17 @@ def test_station_list_http_error_is_raised() -> None:
             client.get_all_stations(StationType.WEATHER)
     # Nothing was cached, so a later call retries the download.
     assert client._allStations is None
+
+
+@pytest.mark.parametrize(
+    ("user_agent", "expected"),
+    [
+        (None, "hamsclientfork (+https://github.com/Rudd-O/hamsclientfork)"),
+        ("My integration", "My integration"),
+    ],
+)
+def test_nominatim_user_agent(
+    meteoswiss_api: responses.RequestsMock, user_agent: str | None, expected: str
+) -> None:
+    meteoSwissClient().getGeoData(47.2088, 7.5323, user_agent)
+    assert meteoswiss_api.calls[-1].request.headers["User-Agent"] == expected

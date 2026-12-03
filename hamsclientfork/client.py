@@ -37,6 +37,8 @@ _HEADERS = {
 # a stalled connection blocks the calling thread forever.
 REQUEST_TIMEOUT = 10
 
+NOMINATIM_USER_AGENT = "hamsclientfork (+https://github.com/Rudd-O/hamsclientfork)"
+
 MS_BASE_URL = "https://www.meteosuisse.admin.ch"
 JSON_FORECAST_URL = "https://app-prod-ws.meteoswiss-app.ch/v2/forecast?plz={}00&graph_startLowResolution=true&warning=true"
 MS_SEARCH_URL = "https://www.meteosuisse.admin.ch/home/actualite/infos.html?ort={}&pageIndex=0&tab=search_tab"
@@ -449,8 +451,9 @@ class meteoSwissClient:
     def getGeoData(self, lat, lon, user_agent=None):
         s = requests.Session()
         s.headers.update(_HEADERS)
-        if user_agent:
-            s.headers.update({"User-Agent": user_agent})
+        # The Nominatim usage policy forbids faking a browser user agent:
+        # identify this library unless the caller identifies itself.
+        s.headers.update({"User-Agent": user_agent or NOMINATIM_USER_AGENT})
 
         uri = (
             "https://nominatim.openstreetmap.org/reverse"
