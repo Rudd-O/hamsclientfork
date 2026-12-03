@@ -1,0 +1,168 @@
+"""Asyncio client for the MeteoSwiss services.
+
+Unlike :class:`hamsclientfork.meteoSwissClient`, this client does not block:
+it uses :mod:`aiohttp` and accepts the caller's ``aiohttp.ClientSession``, as
+Home Assistant requires of the libraries of its integrations.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from collections.abc import Iterable
+from typing import Any, cast
+
+import aiohttp
+
+from .client import (
+    CURRENT_CONDITION_URL,
+    CURRENT_PRECIPITATION_URL,
+    NOMINATIM_USER_AGENT,
+    REQUEST_TIMEOUT,
+    STATION_URL,
+    ClientResult,
+    ClientResult_from_meteoswiss_data,
+    Station,
+    StationType,
+    closest_station,
+    filter_stations,
+    forecast_bypass_url,
+    forecast_url,
+    merge_current_conditions,
+    nominatim_url,
+    parse_csv,
+    parse_stations,
+)
+
+_LOGGER = logging.getLogger(__name__)
+
+CSV_ENCODING = "iso-8859-1"
+
+
+class AsyncMeteoSwissClient:
+    """Fetch forecasts, measurements and station data without blocking.
+
+    Pass the ``session`` of the application.  Without one, the client
+    creates its own session; call :meth:`close` (or use the client as an
+    async context manager) to release it.
+    """
+
+    def __init__(
+        self,
+        session: aiohttp.ClientSession | None = None,
+        *,
+        request_timeout: float = REQUEST_TIMEOUT,
+    ) -> None:
+        self._session = session
+        self._owns_session = session is None
+        self._timeout = aiohttp.ClientTimeout(total=request_timeout)
+        self._stations: dict[str, Station] | None = None
+
+    async def __aenter__(self) -> AsyncMeteoSwissClient:
+        return self
+
+    async def __aexit__(self, *exc_info: object) -> None:
+        await self.close()
+
+    async def close(self) -> None:
+        """Close the session if this client created it."""
+        if self._owns_session and self._session is not None:
+            await self._session.close()
+            self._session = None
+
+    @property
+    def session(self) -> aiohttp.ClientSession:
+        if self._session is None:
+            self._session = aiohttp.ClientSession()
+        return self._session
+
+    async def _get_text(self, url: str, encoding: str | None = None) -> str:
+        async with self.session.get(url, timeout=self._timeout) as response:
+            response.raise_for_status()
+            return await response.text(encoding=encoding)
+
+    async def get_forecast(self, postcode: int | str) -> dict[str, Any]:
+        """Return the raw forecast for a postal code."""
+        url = forecast_url(postcode)
+        headers = {"Accept": "application/json"}
+        _LOGGER.debug("Fetching forecast from %s", url)
+        async with self.session.get(
+            url, headers=headers, timeout=self._timeout
+        ) as response:
+            response.raise_for_status()
+            if "json" in response.headers.get("Content-Type", ""):
+                return cast(dict[str, Any], await response.json(content_type=None))
+            content_type = response.headers.get("Content-Type")
+        # The cache in front of the API holds an XML answer for this URL.
+        bypass = forecast_bypass_url(url)
+        _LOGGER.debug(
+            "Forecast API returned %s instead of JSON, retrying with %s",
+            content_type,
+            bypass,
+        )
+        async with self.session.get(
+            bypass, headers=headers, timeout=self._timeout
+        ) as response:
+            response.raise_for_status()
+            return cast(dict[str, Any], await response.json(content_type=None))
+
+    async def get_current_conditions(
+        self, stations: Iterable[str]
+    ) -> tuple[list[dict[str, str]], dict[str, dict[str, str]]]:
+        """Return the latest measurements of the given stations.
+
+        See :func:`hamsclientfork.client.merge_current_conditions`.
+        """
+        weather, rain = await asyncio.gather(
+            self._get_text(CURRENT_CONDITION_URL, CSV_ENCODING),
+            self._get_text(CURRENT_PRECIPITATION_URL, CSV_ENCODING),
+        )
+        return merge_current_conditions(parse_csv(weather), parse_csv(rain), stations)
+
+    async def get_data(
+        self, postcode: int | str, *stations: str, name: str = ""
+    ) -> ClientResult:
+        """Return forecast and measurements, like meteoSwissClient.get_typed_data."""
+        forecast, (condition, by_station) = await asyncio.gather(
+            self.get_forecast(postcode),
+            self.get_current_conditions(stations),
+        )
+        return ClientResult_from_meteoswiss_data(
+            {
+                "name": name,
+                "forecast": forecast,
+                "condition": condition,
+                "condition_by_station": by_station,
+            }
+        )
+
+    async def get_all_stations(
+        self, station_type: StationType | None = None
+    ) -> dict[str, Station]:
+        """Return the automatic stations, optionally only those of one type."""
+        if self._stations is None:
+            text = await self._get_text(STATION_URL, CSV_ENCODING)
+            self._stations = parse_stations(parse_csv(text))
+        return filter_stations(self._stations, station_type)
+
+    async def get_closest_station(
+        self, lat: float, lon: float, station_type: StationType | None = None
+    ) -> str | None:
+        """Return the code of the station closest to a position."""
+        return closest_station(await self.get_all_stations(station_type), lat, lon)
+
+    async def get_station_name(self, code: str) -> str | None:
+        """Return the name of a station, or None if it does not exist."""
+        station = (await self.get_all_stations()).get(code)
+        return station["name"] if station else None
+
+    async def get_geo_data(
+        self, lat: float, lon: float, user_agent: str | None = None
+    ) -> dict[str, Any]:
+        """Reverse geocode a position with OpenStreetMap Nominatim."""
+        headers = {"User-Agent": user_agent or NOMINATIM_USER_AGENT}
+        async with self.session.get(
+            nominatim_url(lat, lon), headers=headers, timeout=self._timeout
+        ) as response:
+            response.raise_for_status()
+            return cast(dict[str, Any], await response.json(content_type=None))

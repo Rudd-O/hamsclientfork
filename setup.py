@@ -29,6 +29,7 @@ setup(
     long_description=read("README.rst"),
     packages=find_packages(exclude=("tests",)),
     install_requires=[
+        "aiohttp>=3.9",
         "requests>=2.22.0",
         "beautifulsoup4>=4.8.2",
         "geopy>=2.0.0",

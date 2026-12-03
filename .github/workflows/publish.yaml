@@ -19,7 +19,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"
-      - run: pip install build pytest responses
+      - run: pip install build pytest pytest-asyncio responses
       - run: pip install -e . && pytest
       - run: python -m build
       - uses: actions/upload-artifact@v4

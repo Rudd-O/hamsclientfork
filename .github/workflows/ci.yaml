@@ -34,7 +34,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
-      - run: pip install -e . pytest responses
+      - run: pip install -e . pytest pytest-asyncio responses
       - run: pytest -v
 
   live:
@@ -45,5 +45,5 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"
-      - run: pip install -e . pytest responses
+      - run: pip install -e . pytest pytest-asyncio responses
       - run: pytest -v -m live --live
