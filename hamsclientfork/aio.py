@@ -23,6 +23,10 @@ from .client import (
     STATION_URL,
     ClientResult,
     ClientResult_from_meteoswiss_data,
+    CurrentCondition,
+    CurrentCondition_from_meteoswiss_data,
+    Forecast,
+    Forecast_from_meteoswiss_data,
     MeteoSwissFormatError,
     Station,
     StationType,
@@ -52,6 +56,35 @@ def _expect_format(what: str) -> Iterator[None]:
         raise MeteoSwissFormatError(
             f"Unexpected format of the {what}: {exc!r}"
         ) from exc
+
+
+def parse_forecast(data: dict[str, Any]) -> Forecast | None:
+    """Return the forecast of get_forecast(), or None for unknown postal codes."""
+    with _expect_format("forecast"):
+        if not data.get("plz"):
+            return None
+        return Forecast_from_meteoswiss_data(data)
+
+
+def parse_conditions(
+    weather_rows: list[dict[str, str]],
+    rain_rows: list[dict[str, str]],
+    stations: Iterable[str],
+) -> tuple[list[CurrentCondition], dict[str, CurrentCondition]]:
+    """Return the measurements of the stations from get_measurement_rows().
+
+    The list holds every row of the stations, the dict the first row of each
+    station that reported data, as in ClientResult.
+    """
+    with _expect_format("measurements"):
+        rows, by_station = merge_current_conditions(weather_rows, rain_rows, stations)
+        return (
+            [CurrentCondition_from_meteoswiss_data(row) for row in rows],
+            {
+                station: CurrentCondition_from_meteoswiss_data(row)
+                for station, row in by_station.items()
+            },
+        )
 
 
 class AsyncMeteoSwissClient:
@@ -130,14 +163,23 @@ class AsyncMeteoSwissClient:
 
         See :func:`hamsclientfork.client.merge_current_conditions`.
         """
+        weather, rain = await self.get_measurement_rows()
+        with _expect_format("measurements"):
+            return merge_current_conditions(weather, rain, stations)
+
+    async def get_measurement_rows(
+        self,
+    ) -> tuple[list[dict[str, str]], list[dict[str, str]]]:
+        """Return the rows of all stations: weather and precipitation network.
+
+        The same for every station, so callers can share them; turn them
+        into measurements with :func:`parse_conditions`.
+        """
         weather, rain = await asyncio.gather(
             self._get_text(CURRENT_CONDITION_URL, CSV_ENCODING),
             self._get_text(CURRENT_PRECIPITATION_URL, CSV_ENCODING),
         )
-        with _expect_format("measurements"):
-            return merge_current_conditions(
-                parse_csv(weather), parse_csv(rain), stations
-            )
+        return parse_csv(weather), parse_csv(rain)
 
     async def get_data(
         self, postcode: int | str, *stations: str, name: str = ""

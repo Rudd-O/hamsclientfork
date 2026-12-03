@@ -17,6 +17,7 @@ from hamsclientfork import (
     StationType,
     meteoSwissClient,
 )
+from hamsclientfork.aio import parse_conditions, parse_forecast
 from hamsclientfork.client import (
     CURRENT_CONDITION_URL,
     CURRENT_PRECIPITATION_URL,
@@ -289,3 +290,32 @@ async def test_forecast_not_json(session: FakeSession) -> None:
 async def test_format_error_is_a_value_error() -> None:
     """Callers catching ValueError, as before, still catch it."""
     assert issubclass(MeteoSwissFormatError, ValueError)
+
+
+@pytest.mark.parametrize("location", sorted(LOCATIONS))
+async def test_parts_give_the_same_result_as_get_data(
+    session: FakeSession, location: str
+) -> None:
+    """Forecast and measurement rows can be fetched and parsed separately."""
+    plz = LOCATIONS[location][0]
+    station, rain_station = EXPECTED_STATIONS[location]
+    client = client_for(session)
+    expected = await client.get_data(plz, station, rain_station, name="x")
+    weather_rows, rain_rows = await client.get_measurement_rows()
+    condition, by_station = parse_conditions(
+        weather_rows, rain_rows, [station, rain_station]
+    )
+    assert parse_forecast(await client.get_forecast(plz)) == expected["forecast"]
+    assert condition == expected["condition"]
+    assert by_station == expected["condition_by_station"]
+
+
+async def test_parse_forecast_of_unknown_postcode(session: FakeSession) -> None:
+    assert parse_forecast(await client_for(session).get_forecast(1000)) is None
+
+
+def test_parse_errors_are_format_errors() -> None:
+    with pytest.raises(MeteoSwissFormatError, match="forecast"):
+        parse_forecast({"plz": 450000})
+    with pytest.raises(MeteoSwissFormatError, match="measurements"):
+        parse_conditions([{"Station": "GRE"}], [], ["GRE"])
