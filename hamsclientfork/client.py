@@ -395,7 +395,7 @@ class meteoSwissClient:
 
     def get_all_stations(
         self,
-        station_type=StationType | None,
+        station_type: StationType | None = None,
     ) -> dict[str, Any]:
         if self._allStations is None:
             self._allStations = self.__get_all_stations()
@@ -407,7 +407,7 @@ class meteoSwissClient:
         return s
 
     def get_closest_station(
-        self, currentLat, currnetLon, station_type=StationType | None
+        self, currentLat, currnetLon, station_type: StationType | None = None
     ):
         hPoint = geopy.Point(currentLat, currnetLon)
         data = []

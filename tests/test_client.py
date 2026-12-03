@@ -158,3 +158,12 @@ def test_every_request_has_a_timeout(meteoswiss_api: responses.RequestsMock) -> 
     assert len(urls) == 5  # forecast, 2 x measurements, stations, nominatim
     for call in meteoswiss_api.calls:
         assert call.request.req_kwargs["timeout"], call.request.url
+
+
+def test_station_type_defaults_to_all(meteoswiss_api: responses.RequestsMock) -> None:
+    client = meteoSwissClient("all", 4500)
+    everything = client.get_all_stations()
+    assert "GRE" in everything and "WHF" in everything
+    assert len(everything) == len(client.get_all_stations(None))
+    # Without a type the closest station of any kind is returned.
+    assert client.get_closest_station(47.2088, 7.5323) == "WHF"
