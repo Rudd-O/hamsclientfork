@@ -1,0 +1,114 @@
+"""Tests for the synchronous MeteoSwiss client."""
+
+from __future__ import annotations
+
+import datetime
+
+import pytest
+import responses
+
+from hamsclientfork import StationType, meteoSwissClient
+from hamsclientfork.client import ClientResult
+
+from .conftest import LOCATIONS
+
+EXPECTED_STATIONS = {
+    # location: (closest weather station, closest precipitation station)
+    "solothurn": ("GRE", "WHF"),
+    "grenchen": ("GRE", "NEB"),
+    "zuerich": ("SMA", "WAG"),
+    "ulrichen": ("ULR", "FIT"),
+    "lugano": ("LUG", "CTO"),
+}
+
+
+@pytest.mark.parametrize("location", sorted(LOCATIONS))
+def test_closest_stations(
+    meteoswiss_api: responses.RequestsMock, location: str
+) -> None:
+    plz, lat, lon = LOCATIONS[location]
+    client = meteoSwissClient(location, plz)
+    weather = client.get_closest_station(lat, lon, StationType.WEATHER)
+    precipitation = client.get_closest_station(lat, lon, StationType.PRECIPITATION)
+    assert (weather, precipitation) == EXPECTED_STATIONS[location]
+
+
+def test_station_names(meteoswiss_api: responses.RequestsMock) -> None:
+    client = meteoSwissClient("names", 4500)
+    assert client.get_station_name("GRE") == "Grenchen"
+    assert client.get_station_name("SMA") == "Zürich / Fluntern"
+    assert client.get_station_name("ULR") == "Ulrichen"
+    assert client.get_station_name("XXX") is None
+
+
+def test_station_types(meteoswiss_api: responses.RequestsMock) -> None:
+    client = meteoSwissClient("types", 4500)
+    weather = client.get_all_stations(StationType.WEATHER)
+    precipitation = client.get_all_stations(StationType.PRECIPITATION)
+    assert "GRE" in weather and "GRE" not in precipitation
+    assert "WHF" in precipitation and "WHF" not in weather
+    assert all(s["type"] == StationType.WEATHER for s in weather.values())
+
+
+@pytest.mark.parametrize("location", sorted(LOCATIONS))
+def test_typed_data(meteoswiss_api: responses.RequestsMock, location: str) -> None:
+    plz, _, _ = LOCATIONS[location]
+    weather, precipitation = EXPECTED_STATIONS[location]
+    client = meteoSwissClient(location, plz, weather, precipitation)
+    data: ClientResult = client.get_typed_data()
+
+    assert data["name"] == location
+    forecast = data["forecast"]
+    assert forecast is not None
+    assert int(forecast["plz"]) == plz * 100
+    assert isinstance(forecast["currentWeather"]["icon"], int)
+    assert len(forecast["regionForecast"]) >= 5
+    day = forecast["regionForecast"][0]
+    assert day["temperatureMin"] <= day["temperatureMax"]
+    hourly = forecast["regionHourlyForecast"]
+    assert len(hourly) > 24
+    assert all(isinstance(h["time"], datetime.datetime) for h in hourly)
+    assert hourly[1]["time"] - hourly[0]["time"] == datetime.timedelta(hours=1)
+
+    assert set(data["condition_by_station"]) == {weather, precipitation}
+    station = data["condition_by_station"][weather]
+    assert station["station"] == weather
+    assert isinstance(station["tre200s0"], float)
+    rain = data["condition_by_station"][precipitation]["rre150z0"]
+    assert rain is None or isinstance(rain, float)  # "-" means not measured
+
+
+def test_unknown_postcode_has_no_forecast(
+    meteoswiss_api: responses.RequestsMock,
+) -> None:
+    data = meteoSwissClient("nowhere", 1000, "GRE").get_typed_data()
+    assert data["forecast"] is None
+    assert "GRE" in data["condition_by_station"]
+
+
+def test_missing_values_are_none(meteoswiss_api: responses.RequestsMock) -> None:
+    # Ulrichen reports no QFF pressure ("-") in the recorded data set.
+    data = meteoSwissClient("ulrichen", 3988, "ULR").get_typed_data()
+    assert data["condition_by_station"]["ULR"]["pp0qffs0"] is None
+    assert data["condition_by_station"]["ULR"]["pp0qnhs0"] is not None
+
+
+def test_geodata(meteoswiss_api: responses.RequestsMock) -> None:
+    client = meteoSwissClient()
+    geo = client.getGeoData(47.2088, 7.5323, "test agent")
+    assert geo["address"]["postcode"] == "4500"
+    assert client.getPostCode(47.1921, 7.3958) == "2540"
+
+
+@pytest.mark.live
+@pytest.mark.parametrize("location", sorted(LOCATIONS))
+def test_live(location: str) -> None:
+    plz, lat, lon = LOCATIONS[location]
+    client = meteoSwissClient(location, plz)
+    weather = client.get_closest_station(lat, lon, StationType.WEATHER)
+    precipitation = client.get_closest_station(lat, lon, StationType.PRECIPITATION)
+    assert weather and precipitation
+    data = meteoSwissClient(location, plz, weather, precipitation).get_typed_data()
+    assert data["forecast"] is not None
+    assert data["forecast"]["regionForecast"]
+    assert data["condition_by_station"].get(weather)
