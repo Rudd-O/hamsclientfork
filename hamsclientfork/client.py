@@ -7,9 +7,9 @@ from collections.abc import Iterable
 from enum import Enum
 from typing import Any, TypedDict
 
-import geopy
-import geopy.distance
-import requests  # type: ignore
+import geopy  # type: ignore[import-untyped]
+import geopy.distance  # type: ignore[import-untyped]
+import requests
 from bs4 import BeautifulSoup
 
 
@@ -237,7 +237,7 @@ class Station(TypedDict):
     type: StationType
 
 
-def forecast_url(postcode: int | str) -> str:
+def forecast_url(postcode: int | str | None) -> str:
     """Return the forecast API URL for a Swiss postal code."""
     return JSON_FORECAST_URL.format(postcode)
 
@@ -343,23 +343,28 @@ def closest_station(
 
 
 class meteoSwissClient:
-    def __init__(self, displayName=None, postcode=None, *station: str):
+    def __init__(
+        self,
+        displayName: str | None = None,
+        postcode: int | str | None = None,
+        *station: str,
+    ) -> None:
         _LOGGER.debug("MS Client INIT")
         self._postCode = postcode
         self._stations = station
         self._name = displayName
         self._allStations: dict[str, Station] | None = None
-        self._condition = None
+        self._condition: list[dict[str, str]] | None = None
         self._conditions: dict[str, Any] = {}
-        self._precipitation = None
+        self._precipitation: Any = None
         self._precipitations: dict[str, Any] = {}
-        self._forecast = None
+        self._forecast: dict[str, Any] | None = None
         _LOGGER.debug(
             "INIT meteoswiss client : name = %s stations = %s postcode = %s"
             % (self._name, self._stations, self._postCode)
         )
 
-    def get_data(self):
+    def get_data(self) -> dict[str, Any]:
         self.get_forecast()
         self.get_current_condition()
         return {
@@ -373,7 +378,7 @@ class meteoSwissClient:
         data = self.get_data()
         return ClientResult_from_meteoswiss_data(data)
 
-    def get_24hforecast(self):
+    def get_24hforecast(self) -> None:
         _LOGGER.debug("Start update 24h forecast data")
         s = requests.Session()
         # Forcing headers to avoid 500 error when downloading file
@@ -406,7 +411,7 @@ class meteoSwissClient:
         self._forecast24 = jsonObj
         _LOGGER.debug("End of 24 forecast udate")
 
-    def get_forecast(self):
+    def get_forecast(self) -> None:
         s = requests.Session()
         # Forcing headers to avoid 500 error when downloading file
         s.headers.update(_HEADERS)
@@ -435,7 +440,7 @@ class meteoSwissClient:
         self._forecast = jsonObj
         _LOGGER.debug("End of forecast update")
 
-    def get_current_condition(self):
+    def get_current_condition(self) -> None:
         _LOGGER.debug("Update current condition")
         with requests.get(CURRENT_CONDITION_URL, timeout=REQUEST_TIMEOUT) as response:
             response.raise_for_status()
@@ -451,7 +456,7 @@ class meteoSwissClient:
         self._condition = condition_list
         self._conditions = conditions
 
-    def update(self):
+    def update(self) -> None:
         self.get_forecast()
         self.get_current_condition()
 
@@ -471,13 +476,16 @@ class meteoSwissClient:
         return filter_stations(self._allStations, station_type)
 
     def get_closest_station(
-        self, currentLat, currnetLon, station_type: StationType | None = None
-    ):
+        self,
+        currentLat: float,
+        currnetLon: float,
+        station_type: StationType | None = None,
+    ) -> str | None:
         return closest_station(
             self.get_all_stations(station_type), currentLat, currnetLon
         )
 
-    def get_station_name(self, stationId):
+    def get_station_name(self, stationId: str) -> str | None:
         if self._allStations is None:
             self._allStations = self.__get_all_stations()
 
@@ -487,7 +495,9 @@ class meteoSwissClient:
             _LOGGER.warning("Unable to find station name for : %s" % (stationId))
             return None
 
-    def getGeoData(self, lat, lon, user_agent=None):
+    def getGeoData(
+        self, lat: float, lon: float, user_agent: str | None = None
+    ) -> dict[str, Any]:
         s = requests.Session()
         s.headers.update(_HEADERS)
         # The Nominatim usage policy forbids faking a browser user agent:
@@ -499,24 +509,25 @@ class meteoSwissClient:
         geoData_req = s.get(uri, timeout=REQUEST_TIMEOUT)
         try:
             geoData_req.raise_for_status()
-            geoData = geoData_req.json()
+            geoData: dict[str, Any] = geoData_req.json()
             _LOGGER.debug("Got data from OpenStreetMap: %s" % (geoData))
             return geoData
         except Exception:
             _LOGGER.exception("Cannot get Nominatim OSM data: %s", geoData_req.text)
             raise
 
-    def getPostCode(self, lat, lon):
+    def getPostCode(self, lat: float, lon: float) -> str | None:
         geoData = self.getGeoData(lat, lon)
         try:
-            return geoData["address"]["postcode"]
+            postcode: str = geoData["address"]["postcode"]
+            return postcode
         except Exception:
             _LOGGER.warning(
                 "Unable to get post code for location lat : %s lon : %s" % (lat, lon)
             )
             return None
 
-    def get_wind_bearing(self, val):
+    def get_wind_bearing(self, val: float | str) -> str:
         lis = {
             "N": [0, 11.25],
             "NNE": [11.25, 33.75],

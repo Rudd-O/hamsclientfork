@@ -16,3 +16,7 @@ select = ["F", "E", "W", "I"]
 
 [tool.ruff.lint.per-file-ignores]
 "hamsclientfork/client.py" = ["E501"]
+
+[tool.mypy]
+strict = true
+packages = ["hamsclientfork"]
