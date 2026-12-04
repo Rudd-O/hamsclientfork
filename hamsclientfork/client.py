@@ -2,10 +2,11 @@ import csv
 import datetime
 import json
 import logging
-import time
+import re
 from collections.abc import Iterable
 from enum import Enum
 from typing import Any, TypedDict
+from xml.etree import ElementTree
 
 import geopy  # type: ignore[import-untyped]
 import geopy.distance  # type: ignore[import-untyped]
@@ -249,9 +250,46 @@ def forecast_url(postcode: int | str | None) -> str:
     return JSON_FORECAST_URL.format(postcode)
 
 
-def forecast_bypass_url(url: str) -> str:
-    """Return a variant of a forecast URL that bypasses the API cache."""
-    return "%s&_=%d" % (url, time.time())
+_XML_INT = re.compile(r"-?\d+$")
+_XML_FLOAT = re.compile(r"-?\d+\.\d*(?:[eE][-+]?\d+)?$")
+_XML_TIME = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z$")
+# Lists that the XML answer leaves empty, like the JSON answer does.
+_XML_LISTS = {"warningsOverview"}
+
+
+def _xml_value(element: ElementTree.Element) -> Any:
+    children = list(element)
+    if not children:
+        if element.tag in _XML_LISTS:
+            return []
+        text = (element.text or "").strip()
+        if _XML_INT.match(text):
+            return int(text)
+        if _XML_FLOAT.match(text):
+            return float(text)
+        if _XML_TIME.match(text):
+            # The JSON answer gives times as milliseconds since the epoch.
+            moment = datetime.datetime.fromisoformat(text.replace("Z", "+00:00"))
+            return int(moment.timestamp() * 1000)
+        return text
+    if all(child.tag == element.tag for child in children):
+        # A list: <regionForecast><regionForecast>…</regionForecast>…
+        return [_xml_value(child) for child in children]
+    return {child.tag: _xml_value(child) for child in children}
+
+
+def forecast_from_xml(text: str) -> dict[str, Any]:
+    """Return the forecast of an XML answer of the API as the JSON answer.
+
+    The forecast API answers some requests with XML (application/xhtml+xml)
+    instead of JSON, whatever they ask for.  The XML holds the same data:
+    lists repeat the tag of their element, times are ISO 8601 strings.
+    Idea from jgate (Rudd-O/hamsclientfork#9).
+    """
+    value = _xml_value(ElementTree.fromstring(text))
+    if not isinstance(value, dict):
+        raise ValueError("The forecast is not an XML document of fields")
+    return value
 
 
 def nominatim_url(lat: float, lon: float) -> str:
@@ -431,18 +469,15 @@ class meteoSwissClient:
         _LOGGER.debug("Start update forecast data with URL %s", jsonUrl)
         jsonData = s.get(jsonUrl, timeout=REQUEST_TIMEOUT)
         jsonData.raise_for_status()
-        if not _is_json_response(jsonData):
-            # Another client poisoned the cache with XML for this URL.
-            # A unique query parameter bypasses the cached answer.
-            bypassUrl = forecast_bypass_url(jsonUrl)
+        if _is_json_response(jsonData):
+            jsonObj = jsonData.json()
+        else:
+            # Some requests get XML whatever they ask for.
             _LOGGER.debug(
-                "Forecast API returned %s instead of JSON, retrying with %s",
+                "Forecast API answered with %s, reading XML",
                 jsonData.headers.get("Content-Type"),
-                bypassUrl,
             )
-            jsonData = s.get(bypassUrl, timeout=REQUEST_TIMEOUT)
-            jsonData.raise_for_status()
-        jsonObj = jsonData.json()
+            jsonObj = forecast_from_xml(jsonData.text)
 
         self._forecast = jsonObj
         _LOGGER.debug("End of forecast update")

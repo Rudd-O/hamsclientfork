@@ -58,6 +58,8 @@ https://data.geo.admin.ch/ch.meteoschweiz.messwerte-aktuell/info/VQHA80_en.txt.
 - `MeteoSwissFormatError`, a `ValueError`, means MeteoSwiss answered with
   data in an unexpected format, usually because it changed a file or API.
 - A postal code without forecast gives `forecast` `None`.
+- The forecast API answers some requests with XML instead of JSON; both
+  clients read either and return the same data.
 
 The synchronous `meteoSwissClient` of earlier versions, based on
 `requests`, is still available and unchanged.

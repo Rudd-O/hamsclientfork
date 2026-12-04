@@ -12,6 +12,7 @@ import logging
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from typing import Any, cast
+from xml.etree import ElementTree
 
 import aiohttp
 
@@ -32,7 +33,7 @@ from .client import (
     StationType,
     closest_station,
     filter_stations,
-    forecast_bypass_url,
+    forecast_from_xml,
     forecast_url,
     merge_current_conditions,
     nominatim_url,
@@ -52,7 +53,14 @@ def _expect_format(what: str) -> Iterator[None]:
         yield
     except MeteoSwissFormatError:
         raise
-    except (KeyError, IndexError, TypeError, ValueError, AttributeError) as exc:
+    except (
+        KeyError,
+        IndexError,
+        TypeError,
+        ValueError,
+        AttributeError,
+        ElementTree.ParseError,
+    ) as exc:
         raise MeteoSwissFormatError(
             f"Unexpected format of the {what}: {exc!r}"
         ) from exc
@@ -138,23 +146,15 @@ class AsyncMeteoSwissClient:
             url, headers=headers, timeout=self._timeout
         ) as response:
             response.raise_for_status()
-            if "json" in response.headers.get("Content-Type", ""):
-                with _expect_format("forecast"):
-                    return cast(dict[str, Any], await response.json(content_type=None))
-            content_type = response.headers.get("Content-Type")
-        # The cache in front of the API holds an XML answer for this URL.
-        bypass = forecast_bypass_url(url)
-        _LOGGER.debug(
-            "Forecast API returned %s instead of JSON, retrying with %s",
-            content_type,
-            bypass,
-        )
-        async with self.session.get(
-            bypass, headers=headers, timeout=self._timeout
-        ) as response:
-            response.raise_for_status()
+            content_type = response.headers.get("Content-Type", "")
             with _expect_format("forecast"):
-                return cast(dict[str, Any], await response.json(content_type=None))
+                if "json" in content_type:
+                    return cast(dict[str, Any], await response.json(content_type=None))
+                # Some requests get XML whatever they ask for.
+                _LOGGER.debug(
+                    "Forecast API answered with %s, reading XML", content_type
+                )
+                return forecast_from_xml(await response.text())
 
     async def get_current_conditions(
         self, stations: Iterable[str]

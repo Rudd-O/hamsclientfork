@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import datetime
+import json
 import re
 
 import pytest
@@ -10,7 +11,7 @@ import requests
 import responses
 
 from hamsclientfork import StationType, meteoSwissClient
-from hamsclientfork.client import STATION_URL, ClientResult
+from hamsclientfork.client import STATION_URL, ClientResult, forecast_from_xml
 
 from .conftest import LOCATIONS, fixture_bytes
 
@@ -123,31 +124,32 @@ def test_forecast_requests_json(meteoswiss_api: responses.RequestsMock) -> None:
     assert calls[0].request.headers["Accept"] == "application/json"
 
 
-def test_forecast_bypasses_cached_xml() -> None:
-    """The API sometimes serves a cached XML answer; the client must recover."""
-    url = (
-        "https://app-prod-ws.meteoswiss-app.ch/v2/forecast"
-        "?plz=450000&graph_startLowResolution=true&warning=true"
-    )
+@pytest.mark.parametrize("postcode", [4500, 6500])
+def test_forecast_from_xml_equals_json(postcode: int) -> None:
+    """XML and JSON answers recorded at the same time hold the same forecast.
+
+    6500 (Bellinzona) had two weather warnings at the time.
+    """
+    xml = fixture_bytes(f"forecast_{postcode}_simultaneous.xml").decode()
+    expected = json.loads(fixture_bytes(f"forecast_{postcode}_simultaneous.json"))
+    assert forecast_from_xml(xml) == expected
+
+
+def test_forecast_answered_with_xml() -> None:
+    """The API answers some requests with XML whatever they ask for."""
     with responses.RequestsMock() as rsps:
         rsps.add(
             responses.GET,
-            url,
-            body=fixture_bytes("forecast_4500.xml"),
+            re.compile(r"https://app-prod-ws\.meteoswiss-app\.ch/v2/forecast.*"),
+            body=fixture_bytes("forecast_4500_simultaneous.xml"),
             content_type="application/xhtml+xml",
-            match=[responses.matchers.query_string_matcher(url.split("?")[1])],
-        )
-        rsps.add(
-            responses.GET,
-            re.compile(re.escape(url) + r"&_=\d+$"),
-            body=fixture_bytes("forecast_4500.json"),
-            content_type="application/json",
         )
         client = meteoSwissClient("xml", 4500)
         client.get_forecast()
-        assert len(rsps.calls) == 2
-    assert client._forecast["plz"] == 450000
-    assert client._forecast["regionForecast"]
+        assert len(rsps.calls) == 1
+    assert client._forecast == json.loads(
+        fixture_bytes("forecast_4500_simultaneous.json")
+    )
 
 
 def test_every_request_has_a_timeout(meteoswiss_api: responses.RequestsMock) -> None:

@@ -3,10 +3,11 @@
 ## 0.3.0
 
 ### Fixed
-- The forecast failed with `JSONDecodeError` for some postal codes (for
-  instance 6900 Lugano): the client asked for XML, which poisoned the
-  cache of the API.  It now asks for JSON and bypasses a poisoned cache
-  entry.
+- The forecast failed with `JSONDecodeError`: the API answers some
+  requests with XML (`application/xhtml+xml`) instead of JSON, and caches
+  that answer for its URL.  The client now asks for JSON and, when it gets
+  XML all the same, reads the XML, which holds the same data (idea from
+  jgate, #9).
 - `get_all_stations()` and `get_closest_station()` returned nothing when
   called without a station type; they now return all stations.
 - An HTTP error while downloading the station list is raised instead of

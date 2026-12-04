@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 from dataclasses import dataclass, field
@@ -23,6 +24,8 @@ from hamsclientfork.client import (
     CURRENT_PRECIPITATION_URL,
     NOMINATIM_USER_AGENT,
     STATION_URL,
+    forecast_from_xml,
+    forecast_url,
 )
 
 from .conftest import FIXTURES, FORECAST_RE, LOCATIONS, NOMINATIM_RE, fixture_bytes
@@ -153,25 +156,61 @@ async def test_unknown_postcode(session: FakeSession) -> None:
     assert "GRE" in result["condition_by_station"]
 
 
-async def test_forecast_bypasses_cached_xml() -> None:
+async def test_forecast_answered_with_xml() -> None:
+    """The API answers some requests with XML whatever they ask for."""
     session = FakeSession()
     session.add(
-        re.compile(r".*plz=450000&graph_startLowResolution=true&warning=true$"),
+        FORECAST_RE,
         lambda url: FakeResponse(
-            url, fixture_bytes("forecast_4500.xml"), "application/xhtml+xml"
-        ),
-    )
-    session.add(
-        re.compile(r".*plz=450000.*&_=\d+$"),
-        lambda url: FakeResponse(
-            url, fixture_bytes("forecast_4500.json"), "application/json"
+            url,
+            fixture_bytes("forecast_4500_simultaneous.xml"),
+            "application/xhtml+xml",
         ),
     )
     forecast = await client_for(session).get_forecast(4500)
-    assert forecast["plz"] == 450000
-    assert len(session.calls) == 2
-    for _, kwargs in session.calls:
-        assert kwargs["headers"]["Accept"] == "application/json"
+    assert forecast == json.loads(fixture_bytes("forecast_4500_simultaneous.json"))
+    # One request: the XML is read, not downloaded again.
+    assert len(session.calls) == 1
+    assert session.calls[0][1]["headers"]["Accept"] == "application/json"
+
+
+async def test_data_from_xml_equals_data_from_json(session: FakeSession) -> None:
+    """The typed result is the same whichever format the API chose."""
+    for postcode in (4500, 6500):
+        json_session, xml_session = session, FakeSession(list(session.routes))
+        name = f"forecast_{postcode}_simultaneous"
+        json_session.routes.insert(
+            0,
+            (
+                FORECAST_RE,
+                lambda url, n=name: FakeResponse(
+                    url, fixture_bytes(f"{n}.json"), "application/json"
+                ),
+            ),
+        )
+        xml_session.routes.insert(
+            0,
+            (
+                FORECAST_RE,
+                lambda url, n=name: FakeResponse(
+                    url, fixture_bytes(f"{n}.xml"), "application/xhtml+xml"
+                ),
+            ),
+        )
+        from_json = await client_for(json_session).get_data(postcode, "GRE")
+        from_xml = await client_for(xml_session).get_data(postcode, "GRE")
+        assert from_xml == from_json
+        assert from_json["forecast"] is not None
+
+
+@pytest.mark.parametrize(
+    "body", [b"<Forecast><plz>450000</plz>", b"<html>maintenance</html>", b""]
+)
+async def test_broken_xml_is_a_format_error(body: bytes) -> None:
+    session = FakeSession()
+    session.add(FORECAST_RE, lambda url: FakeResponse(url, body, "text/html"))
+    with pytest.raises(MeteoSwissFormatError, match="forecast"):
+        await client_for(session).get_forecast(4500)
 
 
 async def test_requests_have_timeouts(session: FakeSession) -> None:
@@ -319,3 +358,31 @@ def test_parse_errors_are_format_errors() -> None:
         parse_forecast({"plz": 450000})
     with pytest.raises(MeteoSwissFormatError, match="measurements"):
         parse_conditions([{"Station": "GRE"}], [], ["GRE"])
+
+
+@pytest.mark.live
+@pytest.mark.parametrize("location", sorted(LOCATIONS))
+async def test_live_xml_equals_json(location: str) -> None:
+    """The real API's XML answer, read by the client, equals its JSON answer.
+
+    The API answers XML to clients that prefer XML; both are requested at
+    the same time, each with a URL of its own so no cache mixes them up.
+    """
+    plz = LOCATIONS[location][0]
+    url = forecast_url(plz)
+    browser = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
+    async with aiohttp.ClientSession() as session:
+
+        async def fetch(accept: str, tag: str) -> aiohttp.ClientResponse:
+            response = await session.get(
+                f"{url}&_={tag}{id(session)}", headers={"Accept": accept}
+            )
+            await response.read()
+            return response
+
+        as_json, as_xml = await asyncio.gather(
+            fetch("application/json", "j"), fetch(browser, "x")
+        )
+    assert "json" in as_json.headers["Content-Type"]
+    assert "xml" in as_xml.headers["Content-Type"]
+    assert forecast_from_xml(await as_xml.text()) == await as_json.json()
