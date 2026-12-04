@@ -81,6 +81,10 @@ class DayForecast(TypedDict):
     temperatureMax: float
     temperatureMin: float
     precipitation: float
+    # Range of the precipitation forecast; the precipitation where the API
+    # gives none.
+    precipitationMin: float
+    precipitationMax: float
 
 
 def DayForecast_from_meteoswiss_data(data: dict[str, Any]) -> DayForecast:
@@ -91,6 +95,8 @@ def DayForecast_from_meteoswiss_data(data: dict[str, Any]) -> DayForecast:
         temperatureMax=float(data["temperatureMax"]),
         temperatureMin=float(data["temperatureMin"]),
         precipitation=float(data["precipitation"]),
+        precipitationMin=float(data.get("precipitationMin", data["precipitation"])),
+        precipitationMax=float(data.get("precipitationMax", data["precipitation"])),
     )
 
 
@@ -135,11 +141,24 @@ def HourlyForecast_from_meteoswiss_data(data: dict[str, Any]) -> list[HourlyFore
     return results
 
 
+class WeatherWarning(TypedDict):
+    """A weather warning for the postal code.
+
+    MeteoSwiss does not document the types; the levels go from 1 (no or
+    minimal danger) to 5 (very great danger).
+    """
+
+    warnType: int
+    warnLevel: int
+
+
 class Forecast(TypedDict):
     plz: str
     currentWeather: CurrentWeather
     regionForecast: list[DayForecast]
     regionHourlyForecast: list[HourlyForecast]
+    # Current warnings; empty when there are none.
+    warningsOverview: list[WeatherWarning]
 
 
 def Forecast_from_meteoswiss_data(data: dict[str, Any]) -> Forecast:
@@ -150,6 +169,10 @@ def Forecast_from_meteoswiss_data(data: dict[str, Any]) -> Forecast:
             DayForecast_from_meteoswiss_data(x) for x in data["regionForecast"]
         ],
         regionHourlyForecast=HourlyForecast_from_meteoswiss_data(data["graph"]),
+        warningsOverview=[
+            WeatherWarning(warnType=int(w["warnType"]), warnLevel=int(w["warnLevel"]))
+            for w in data.get("warningsOverview") or []
+        ],
     )
 
 

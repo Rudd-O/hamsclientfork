@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- The typed forecast holds the weather warnings of the postal code
+  (`warningsOverview`, a list of `WeatherWarning` with `warnType` and
+  `warnLevel`) and the range of each day's precipitation
+  (`precipitationMin`, `precipitationMax`).  Based on #8 by psewar.
+
 ## 0.3.0
 
 ### Fixed

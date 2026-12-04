@@ -11,7 +11,12 @@ import requests
 import responses
 
 from hamsclientfork import StationType, meteoSwissClient
-from hamsclientfork.client import STATION_URL, ClientResult, forecast_from_xml
+from hamsclientfork.client import (
+    STATION_URL,
+    ClientResult,
+    Forecast_from_meteoswiss_data,
+    forecast_from_xml,
+)
 
 from .conftest import LOCATIONS, fixture_bytes
 
@@ -194,3 +199,30 @@ def test_nominatim_user_agent(
 ) -> None:
     meteoSwissClient().getGeoData(47.2088, 7.5323, user_agent)
     assert meteoswiss_api.calls[-1].request.headers["User-Agent"] == expected
+
+
+def test_warnings_and_precipitation_range() -> None:
+    """Bellinzona had two warnings when the answer was recorded."""
+    data = json.loads(fixture_bytes("forecast_6500_simultaneous.json"))
+    forecast = Forecast_from_meteoswiss_data(data)
+    assert forecast["warningsOverview"] == [
+        {"warnType": 8, "warnLevel": 2},
+        {"warnType": 10, "warnLevel": 2},
+    ]
+    for day, raw in zip(forecast["regionForecast"], data["regionForecast"]):
+        assert day["precipitationMin"] == raw["precipitationMin"]
+        assert day["precipitationMax"] == raw["precipitationMax"]
+        assert day["precipitationMin"] <= day["precipitation"]
+        assert day["precipitation"] <= day["precipitationMax"]
+
+
+def test_answers_without_warnings_or_range() -> None:
+    """Older or partial answers still parse."""
+    data = json.loads(fixture_bytes("forecast_4500_simultaneous.json"))
+    del data["warningsOverview"]
+    for day in data["regionForecast"]:
+        del day["precipitationMin"], day["precipitationMax"]
+    forecast = Forecast_from_meteoswiss_data(data)
+    assert forecast["warningsOverview"] == []
+    day = forecast["regionForecast"][0]
+    assert day["precipitationMin"] == day["precipitationMax"] == day["precipitation"]
