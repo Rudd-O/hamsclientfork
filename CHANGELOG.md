@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- `AsyncMeteoSwissClient.get_plz_detail()` and `parse_hourly_conditions()`:
+  the weather symbol and the probability of precipitation of every three
+  hours, from the detailed forecast of the MeteoSwiss app (`v2/plzDetail`).
+  The symbols start at midnight, local time, like the hourly values.
+  Based on #6 by swissmanu.
+
 ## 0.3.0
 
 ### Fixed

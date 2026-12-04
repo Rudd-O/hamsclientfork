@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import datetime
 import json
 import re
 from dataclasses import dataclass, field
@@ -18,7 +19,11 @@ from hamsclientfork import (
     StationType,
     meteoSwissClient,
 )
-from hamsclientfork.aio import parse_conditions, parse_forecast
+from hamsclientfork.aio import (
+    parse_conditions,
+    parse_forecast,
+    parse_hourly_conditions,
+)
 from hamsclientfork.client import (
     CURRENT_CONDITION_URL,
     CURRENT_PRECIPITATION_URL,
@@ -386,3 +391,71 @@ async def test_live_xml_equals_json(location: str) -> None:
     assert "json" in as_json.headers["Content-Type"]
     assert "xml" in as_xml.headers["Content-Type"]
     assert forecast_from_xml(await as_xml.text()) == await as_json.json()
+
+
+def test_plz_detail_xml_equals_json() -> None:
+    """The detailed forecast comes as XML too; it holds the same data."""
+    xml = fixture_bytes("plzdetail_4500.xml").decode()
+    assert forecast_from_xml(xml) == json.loads(fixture_bytes("plzdetail_4500.json"))
+
+
+def test_hourly_conditions() -> None:
+    """Three-hour symbols start at midnight, local time, like the hourly values."""
+    data = json.loads(fixture_bytes("plzdetail_4500.json"))
+    conditions = parse_hourly_conditions(data)
+    graph = data["graph"]
+    assert len(conditions) == len(graph["weatherIcon3h"])
+    assert len(conditions) * 3 == len(graph["temperatureMean1h"])
+    start = datetime.datetime(2026, 12, 3, 23, tzinfo=datetime.UTC)
+    assert [c["time"] for c in conditions[:3]] == [
+        start,
+        start + datetime.timedelta(hours=3),
+        start + datetime.timedelta(hours=6),
+    ]
+    # Night symbols (1xx) at night, day symbols by day: aligned with start.
+    first_day = [c["icon"] for c in conditions[:8]]
+    assert all(icon > 100 for icon in first_day[:3] + first_day[6:])
+    assert all(icon < 100 for icon in first_day[3:6])
+    assert conditions[0]["precipitationProbability"] == float(
+        graph["precipitationProbability3h"][0]
+    )
+    assert conditions[0]["iconV2"] == graph["weatherIcon3hV2"][0]
+
+
+def test_hourly_conditions_in_unknown_format() -> None:
+    with pytest.raises(MeteoSwissFormatError, match="detailed forecast"):
+        parse_hourly_conditions({"graph": {"start": 0}})
+
+
+@pytest.mark.parametrize(
+    ("body", "content_type"),
+    [
+        ("plzdetail_4500.json", "application/json"),
+        ("plzdetail_4500.xml", "application/xhtml+xml"),
+    ],
+)
+async def test_get_plz_detail(body: str, content_type: str) -> None:
+    session = FakeSession()
+    session.add(
+        re.compile(
+            r"https://app-prod-ws\.meteoswiss-app\.ch/v2/plzDetail\?plz=450000$"
+        ),
+        lambda url: FakeResponse(url, fixture_bytes(body), content_type),
+    )
+    data = await client_for(session).get_plz_detail(4500)
+    assert data == json.loads(fixture_bytes("plzdetail_4500.json"))
+    assert len(session.calls) == 1
+    assert session.calls[0][1]["headers"]["Accept"] == "application/json"
+
+
+@pytest.mark.live
+@pytest.mark.parametrize("location", sorted(LOCATIONS))
+async def test_live_hourly_conditions(location: str) -> None:
+    async with AsyncMeteoSwissClient() as client:
+        data = await client.get_plz_detail(LOCATIONS[location][0])
+    conditions = parse_hourly_conditions(data)
+    assert len(conditions) * 3 == len(data["graph"]["temperatureMean1h"])
+    # Every day has night symbols at night and day symbols by day.
+    for day in range(len(conditions) // 8):
+        icons = [c["icon"] for c in conditions[day * 8 : day * 8 + 8]]
+        assert icons[0] > 100 and icons[4] < 100, icons

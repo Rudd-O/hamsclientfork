@@ -28,6 +28,8 @@ from .client import (
     CurrentCondition_from_meteoswiss_data,
     Forecast,
     Forecast_from_meteoswiss_data,
+    HourlyCondition,
+    HourlyConditions_from_plz_detail,
     MeteoSwissFormatError,
     Station,
     StationType,
@@ -39,6 +41,7 @@ from .client import (
     nominatim_url,
     parse_csv,
     parse_stations,
+    plz_detail_url,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -72,6 +75,12 @@ def parse_forecast(data: dict[str, Any]) -> Forecast | None:
         if not data.get("plz"):
             return None
         return Forecast_from_meteoswiss_data(data)
+
+
+def parse_hourly_conditions(data: dict[str, Any]) -> list[HourlyCondition]:
+    """Return the three-hour weather symbols of get_plz_detail()."""
+    with _expect_format("detailed forecast"):
+        return HourlyConditions_from_plz_detail(data)
 
 
 def parse_conditions(
@@ -137,24 +146,33 @@ class AsyncMeteoSwissClient:
             response.raise_for_status()
             return await response.text(encoding=encoding)
 
-    async def get_forecast(self, postcode: int | str) -> dict[str, Any]:
-        """Return the raw forecast for a postal code."""
-        url = forecast_url(postcode)
+    async def _get_json_or_xml(self, url: str, what: str) -> dict[str, Any]:
         headers = {"Accept": "application/json"}
-        _LOGGER.debug("Fetching forecast from %s", url)
+        _LOGGER.debug("Fetching %s from %s", what, url)
         async with self.session.get(
             url, headers=headers, timeout=self._timeout
         ) as response:
             response.raise_for_status()
             content_type = response.headers.get("Content-Type", "")
-            with _expect_format("forecast"):
+            with _expect_format(what):
                 if "json" in content_type:
                     return cast(dict[str, Any], await response.json(content_type=None))
                 # Some requests get XML whatever they ask for.
-                _LOGGER.debug(
-                    "Forecast API answered with %s, reading XML", content_type
-                )
+                _LOGGER.debug("API answered with %s, reading XML", content_type)
                 return forecast_from_xml(await response.text())
+
+    async def get_forecast(self, postcode: int | str) -> dict[str, Any]:
+        """Return the raw forecast for a postal code."""
+        return await self._get_json_or_xml(forecast_url(postcode), "forecast")
+
+    async def get_plz_detail(self, postcode: int | str) -> dict[str, Any]:
+        """Return the raw detailed forecast for a postal code.
+
+        Turn it into three-hour weather symbols with parse_hourly_conditions().
+        """
+        return await self._get_json_or_xml(
+            plz_detail_url(postcode), "detailed forecast"
+        )
 
     async def get_current_conditions(
         self, stations: Iterable[str]

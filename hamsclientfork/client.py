@@ -245,6 +245,52 @@ class Station(TypedDict):
     type: StationType
 
 
+# The detailed forecast the MeteoSwiss app shows for a postal code; unlike
+# the forecast, it has a weather symbol for every three hours.
+PLZ_DETAIL_URL = "https://app-prod-ws.meteoswiss-app.ch/v2/plzDetail?plz={}00"
+
+
+class HourlyCondition(TypedDict):
+    """The weather symbol of three hours, starting at time."""
+
+    time: datetime.datetime
+    icon: int
+    iconV2: int
+    # Probability of precipitation in %, if the API gives it.
+    precipitationProbability: float | None
+
+
+def HourlyConditions_from_plz_detail(data: dict[str, Any]) -> list[HourlyCondition]:
+    """Return the three-hour weather symbols of a detailed forecast.
+
+    The symbols start at graph.start (midnight, local time), like the hourly
+    values: night symbols (1xx) fall on the night hours.
+    """
+    graph = data["graph"]
+    start = datetime.datetime.fromtimestamp(
+        graph["start"] / 1000, tz=datetime.timezone.utc
+    )
+    icons = graph["weatherIcon3h"]
+    icons_v2 = graph.get("weatherIcon3hV2") or icons
+    probabilities = graph.get("precipitationProbability3h") or []
+    return [
+        HourlyCondition(
+            time=start + datetime.timedelta(hours=3 * index),
+            icon=int(icon),
+            iconV2=int(icons_v2[index]),
+            precipitationProbability=(
+                float(probabilities[index]) if index < len(probabilities) else None
+            ),
+        )
+        for index, icon in enumerate(icons)
+    ]
+
+
+def plz_detail_url(postcode: int | str) -> str:
+    """Return the detailed forecast API URL for a Swiss postal code."""
+    return PLZ_DETAIL_URL.format(postcode)
+
+
 def forecast_url(postcode: int | str | None) -> str:
     """Return the forecast API URL for a Swiss postal code."""
     return JSON_FORECAST_URL.format(postcode)
@@ -254,7 +300,7 @@ _XML_INT = re.compile(r"-?\d+$")
 _XML_FLOAT = re.compile(r"-?\d+\.\d*(?:[eE][-+]?\d+)?$")
 _XML_TIME = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z$")
 # Lists that the XML answer leaves empty, like the JSON answer does.
-_XML_LISTS = {"warningsOverview"}
+_XML_LISTS = {"warningsOverview", "warnings"}
 
 
 def _xml_value(element: ElementTree.Element) -> Any:
