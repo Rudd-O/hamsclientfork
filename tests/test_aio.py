@@ -406,7 +406,7 @@ def test_hourly_conditions() -> None:
     graph = data["graph"]
     assert len(conditions) == len(graph["weatherIcon3h"])
     assert len(conditions) * 3 == len(graph["temperatureMean1h"])
-    start = datetime.datetime(2026, 12, 3, 23, tzinfo=datetime.UTC)
+    start = datetime.datetime(2026, 12, 3, 23, tzinfo=datetime.timezone.utc)
     assert [c["time"] for c in conditions[:3]] == [
         start,
         start + datetime.timedelta(hours=3),
