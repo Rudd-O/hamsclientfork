@@ -1,0 +1,22 @@
+# Packaging metadata lives in setup.py; this file only configures tools.
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+markers = ["live: talks to the real MeteoSwiss services (run with --live)"]
+
+[tool.ruff]
+line-length = 88
+target-version = "py310"
+extend-exclude = ["hamsclientfork/__main__.py"]
+
+[tool.ruff.lint]
+select = ["F", "E", "W", "I"]
+
+[tool.ruff.lint.per-file-ignores]
+"hamsclientfork/client.py" = ["E501"]
+
+[tool.mypy]
+strict = true
+packages = ["hamsclientfork"]
